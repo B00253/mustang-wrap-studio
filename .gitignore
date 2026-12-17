@@ -1,0 +1,7 @@
+# Internal-only material never goes in the public repo:
+screenshots/
+models/mustang-sn95-roush.glb
+models/mustang.glb
+index-s197-backup.html
+QA-10.md
+shoot.mjs

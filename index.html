@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mustang Wrap Studio — Boo's purple Mustang in VR</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0b12;font-family:system-ui,sans-serif;color:#eee;overflow:hidden}
+  canvas{display:block}
+  #ui{position:fixed;left:12px;top:12px;width:250px;background:rgba(16,12,28,.88);border:1px solid #5b2a8c;border-radius:14px;padding:12px 14px;z-index:10}
+  #ui h1{font-size:16px;margin:0 0 2px;color:#e9c8ff}
+  #ui p{font-size:11px;margin:0 0 10px;color:#b9a8d9}
+  #ui h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#c9a7ff;margin:10px 0 5px}
+  .row{display:flex;flex-wrap:wrap;gap:5px}
+  button{background:#241640;color:#eee;border:1px solid #5b2a8c;border-radius:8px;padding:5px 8px;font-size:12px;cursor:pointer}
+  button.on{background:#7b1fd4;border-color:#e9c8ff}
+  .sw{width:26px;height:26px;border-radius:50%;padding:0;border:2px solid #555}
+  .sw.on{border-color:#fff;box-shadow:0 0 0 2px #7b1fd4}
+  #note{position:fixed;right:12px;bottom:12px;max-width:300px;background:rgba(16,12,28,.85);border:1px solid #5b2a8c;border-radius:12px;padding:10px 12px;font-size:11px;color:#cdbcf0;z-index:10}
+  #engineBtn{background:#3d0f63}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/addons/"}}</script>
+</head>
+<body>
+<div id="ui">
+  <h1>Mustang Wrap Studio</h1>
+  <p>Boo's purple Mustang — try wraps before you buy vinyl. Drag to orbit, scroll to zoom.</p>
+  <h2>Wrap color</h2>
+  <div class="row" id="colors"></div>
+  <h2>Finish</h2>
+  <div class="row" id="finishes"></div>
+  <h2>Stripes</h2>
+  <div class="row" id="stripes"></div>
+  <h2>Wheels</h2>
+  <div class="row" id="wheels"></div>
+  <h2>Extras</h2>
+  <div class="row" id="extras"></div>
+  <h2>View</h2>
+  <div class="row" id="views"></div>
+  <h2>Engine</h2>
+  <div class="row"><button id="engineBtn">Start engine</button><button id="spinBtn">Turntable: on</button></div>
+</div>
+<div id="note">Default = her car: metallic purple 1996 Mustang, her smoked headlights + pink pony mods (toggleable), black wheels with silver lip, rear spoiler. 3D model: "1996 Jack Roush Edition Ford Mustang GT" by Ddiaz Design via Sketchfab, CC BY-NC-SA — Roush trim neutralized toward her V6; see README.</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+const q = new URLSearchParams(location.search);
+const SHOT = q.get('shot');
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(SHOT ? 1 : Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.98;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+// Fix round 1: no "VR NOT SUPPORTED" button in screenshots — VRButton only in live mode.
+if (!SHOT) document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+// Fix round 3: deep-navy background so any frame edge above the backdrop
+// reads as night sky, never a black band (phone portrait showed one).
+scene.background = new THREE.Color(0x0a1026);
+scene.fog = new THREE.Fog(0x0a1026, 16, 34);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+// Fix round 2: camera rig so a Quest user stands beside the car in VR
+// (identity transform on desktop/phone, so orbit controls are unchanged).
+const rig = new THREE.Group(); scene.add(rig);
+const camera = new THREE.PerspectiveCamera(40, innerWidth/innerHeight, 0.1, 100);
+camera.position.set(3.25, 1.05, 3.75);
+rig.add(camera);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.55, 0);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.52;
+controls.minDistance = 2.0; controls.maxDistance = 12;
+const XR_RIG_POS = new THREE.Vector3(2.3, 0, 3.1);
+renderer.xr.addEventListener('sessionstart', ()=>{
+  rig.position.copy(XR_RIG_POS);
+  rig.rotation.set(0, Math.atan2(XR_RIG_POS.x, XR_RIG_POS.z), 0);
+  camera.position.set(0, 0, 0); camera.rotation.set(0, 0, 0);
+});
+renderer.xr.addEventListener('sessionend', ()=>{
+  rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0);
+  camera.position.set(3.25, 1.05, 3.75); controls.target.set(0, 0.55, 0);
+});
+
+// ---------- studio set ----------
+// Fix round 1: full 360° backdrop (no visible edges from side/rear), layered
+// Rainier with ridges + snowcap + haze, whole ribbed Dome, two-depth varied
+// skyline, moonlit water with reflection column, soft horizon (no hard line).
+function tacomaTexture(){
+  const c = document.createElement('canvas'); c.width = 2048; c.height = 640;
+  const x = c.getContext('2d');
+  const HORIZON = 430;
+  const sky = x.createLinearGradient(0,0,0,HORIZON);
+  sky.addColorStop(0,'#070d28'); sky.addColorStop(0.5,'#16245a'); sky.addColorStop(0.82,'#33255f'); sky.addColorStop(1,'#4a3268');
+  x.fillStyle = sky; x.fillRect(0,0,2048,HORIZON);
+  // stars (varied size/alpha)
+  for (let i=0;i<420;i++){
+    x.globalAlpha = 0.2+Math.random()*0.8; x.fillStyle = '#fff';
+    const s = Math.random()<0.12 ? 2.4 : 1.3;
+    x.fillRect(Math.random()*2048, Math.random()*330, s, s);
+  }
+  x.globalAlpha = 1;
+  // moon + glow (right of centre)
+  const mg = x.createRadialGradient(1420,120,6,1420,120,120);
+  mg.addColorStop(0,'rgba(240,246,255,0.9)'); mg.addColorStop(0.25,'rgba(200,215,255,0.35)'); mg.addColorStop(1,'rgba(200,215,255,0)');
+  x.fillStyle = mg; x.fillRect(1280,0,280,260);
+  x.fillStyle = '#eef3ff'; x.beginPath(); x.arc(1420,120,26,0,Math.PI*2); x.fill();
+  x.fillStyle = '#d5def2'; x.beginPath(); x.arc(1412,112,5,0,Math.PI*2); x.arc(1430,130,4,0,Math.PI*2); x.fill();
+  // Rainier — layered massif, soft slope shading, small snowcap, haze
+  const peak = (cx, base, w, h, col)=>{
+    x.fillStyle = col; x.beginPath();
+    x.moveTo(cx-w/2, base);
+    x.lineTo(cx-w*0.30, base-h*0.52); x.lineTo(cx-w*0.16, base-h*0.44);
+    x.lineTo(cx-w*0.06, base-h*0.78); x.lineTo(cx, base-h);
+    x.lineTo(cx+w*0.09, base-h*0.74); x.lineTo(cx+w*0.18, base-h*0.82);
+    x.lineTo(cx+w*0.30, base-h*0.50); x.lineTo(cx+w/2, base);
+    x.closePath(); x.fill();
+  };
+  peak(1050, HORIZON, 980, 235, '#232f5c');           // far shoulder
+  peak(1030, HORIZON, 760, 265, '#31437a');           // main body
+  // Fix round 2: faceted slope shading + glacier streaks so Rainier reads
+  // as a mountain massif, not a white-capped triangle.
+  const facet = (pts, col)=>{ x.fillStyle = col; x.beginPath(); x.moveTo(pts[0][0], pts[0][1]);
+    for (let i=1;i<pts.length;i++) x.lineTo(pts[i][0], pts[i][1]); x.closePath(); x.fill(); };
+  facet([[1030,165],[1096,252],[1180,330],[1030,360]], 'rgba(150,170,220,0.22)');   // moonlit right slope
+  facet([[1030,165],[965,262],[880,340],[1030,360]], 'rgba(10,16,40,0.28)');        // shadow left slope
+  facet([[1030,165],[1006,250],[985,320],[1030,360]], 'rgba(70,90,150,0.30)');      // centre rib
+  facet([[1096,252],[1128,300],[1150,352],[1090,352]], 'rgba(120,140,195,0.20)');  // right rib
+  // Fix round 2b: glacier streaks as soft tapered facets (round 2's hard
+  // strokes read as claw marks).
+  // SN95 round: glacier streaks as soft tapered gradients (the hard
+  // facet polygons read blocky) + faint ridge lines down the slopes.
+  const glacier = (x0, y0, x1, y1, w, a)=>{
+    const g = x.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, `rgba(205,220,248,${a})`); g.addColorStop(1, 'rgba(205,220,248,0)');
+    x.strokeStyle = g; x.lineWidth = w; x.lineCap = 'round';
+    x.beginPath(); x.moveTo(x0, y0); x.quadraticCurveTo((x0+x1)/2 + 4, (y0+y1)/2, x1, y1); x.stroke();
+  };
+  glacier(1032, 190, 1024, 262, 13, 0.30);
+  glacier(1050, 198, 1048, 268, 10, 0.24);
+  glacier(1010, 202, 1000, 264, 9, 0.20);
+  glacier(1070, 214, 1066, 272, 8, 0.16);
+  glacier(990, 222, 976, 276, 7, 0.13);
+  x.strokeStyle = 'rgba(16,24,54,0.35)'; x.lineWidth = 2.5;
+  x.beginPath(); x.moveTo(1030, 176); x.quadraticCurveTo(1002, 250, 958, 330); x.stroke();
+  x.beginPath(); x.moveTo(1036, 184); x.quadraticCurveTo(1078, 252, 1126, 326); x.stroke();
+  x.beginPath(); x.moveTo(1024, 196); x.quadraticCurveTo(1018, 268, 1006, 338); x.stroke();
+  // Fix round 3: snowcap with a jagged multi-notch lower edge + soft
+  // shoulder snow patches (round 2's cap read as a flat white trapezoid).
+  x.fillStyle = 'rgba(222,232,250,0.92)'; x.beginPath();
+  x.moveTo(1008, 196); x.lineTo(1018, 180); x.lineTo(1024, 190); x.lineTo(1030, 165);
+  x.lineTo(1036, 186); x.lineTo(1044, 178); x.lineTo(1052, 198); x.lineTo(1044, 204);
+  x.lineTo(1038, 194); x.lineTo(1032, 208); x.lineTo(1026, 196); x.lineTo(1020, 210);
+  x.lineTo(1014, 198); x.lineTo(1010, 206); x.closePath(); x.fill();
+  glacier(1000, 212, 996, 234, 10, 0.22);
+  glacier(1062, 214, 1060, 238, 9, 0.18);
+  // haze band over mountain base
+  const haze = x.createLinearGradient(0,340,0,HORIZON);
+  haze.addColorStop(0,'rgba(120,130,190,0)'); haze.addColorStop(1,'rgba(120,130,190,0.35)');
+  x.fillStyle = haze; x.fillRect(0,340,2048,HORIZON-340);
+  // skyline — two depth layers, varied widths/heights, lit windows
+  const rng = (a,b)=>a+Math.random()*(b-a);
+  const skyline = (col, hMin, hMax, winAlpha)=>{
+    x.fillStyle = col;
+    for (let bx=-10; bx<2058; ){
+      const w = rng(26,74), h = rng(hMin,hMax);
+      x.fillRect(bx, HORIZON-h, w, h);
+      if (Math.random()<0.3) x.fillRect(bx+w*0.3, HORIZON-h-rng(4,14), w*0.4, 14); // rooftop block
+      if (Math.random()<0.16){ // antenna + red beacon
+        x.strokeStyle = col; x.lineWidth = 2;
+        x.beginPath(); x.moveTo(bx+w/2, HORIZON-h); x.lineTo(bx+w/2, HORIZON-h-16); x.stroke();
+        x.fillStyle = 'rgba(255,90,90,0.9)'; x.fillRect(bx+w/2-1.5, HORIZON-h-19, 3, 3); x.fillStyle = col;
+      }
+      const cols = Math.max(1, Math.floor(w/11)), rows = Math.max(1, Math.floor(h/14));
+      for (let ci=0;ci<cols;ci++) for (let ri=0;ri<rows;ri++)
+        if (Math.random()<0.42){
+          x.fillStyle = `rgba(255,217,138,${winAlpha*(0.4+Math.random()*0.6)})`;
+          x.fillRect(bx+4+ci*11, HORIZON-h+5+ri*14, 3.4, 4.6);
+        }
+      x.fillStyle = col; bx += w + rng(3,16);
+    }
+  };
+  skyline('#1b2650', 46, 120, 0.55);
+  skyline('#0f1738', 30, 92, 0.9);
+  // Fix round 2: Tacoma Dome drawn AFTER the skyline so it stands whole on
+  // the shoreline (round 1 buried it behind the buildings).
+  const domeCx = 780, domeBase = HORIZON;
+  x.fillStyle = '#7e93bd';
+  x.beginPath(); x.ellipse(domeCx, domeBase, 150, 80, 0, Math.PI, 0); x.fill();
+  x.fillStyle = '#a9bde0';
+  x.beginPath(); x.ellipse(domeCx-28, domeBase-13, 104, 57, 0, Math.PI, 0); x.fill();
+  x.strokeStyle = 'rgba(70,90,140,0.5)'; x.lineWidth = 2.5;
+  for (let i=-3;i<=3;i++){ x.beginPath(); x.moveTo(domeCx+i*42, domeBase); x.quadraticCurveTo(domeCx+i*23, domeBase-66, domeCx, domeBase-78); x.stroke(); }
+  x.beginPath(); x.ellipse(domeCx, domeBase-28, 132, 28, 0, Math.PI, 0); x.stroke();
+  x.fillStyle = '#232c4e'; x.fillRect(domeCx-152, domeBase-6, 304, 8);
+  x.fillStyle = 'rgba(255,217,138,0.9)';
+  for (let i=0;i<24;i++) x.fillRect(domeCx-140+Math.random()*280, domeBase-20+Math.random()*11, 3, 3);
+  // port cranes (right) — portal-frame silhouettes over a container ship
+  // (Fix round 2b: round 2's A-frames read as swing sets).
+  x.strokeStyle = '#1c2745'; x.lineWidth = 8; x.lineCap = 'round';
+  for (const cx of [1620, 1840]){
+    // Fix round 3: taller legs + A-frame apex with tie rods to the boom
+    // tip (round 2's long flat girder read as a bridge from the rear).
+    x.beginPath();
+    x.moveTo(cx-46,HORIZON); x.lineTo(cx-46,HORIZON-140);          // waterside leg
+    x.moveTo(cx+46,HORIZON); x.lineTo(cx+46,HORIZON-140);          // landside leg
+    x.moveTo(cx-70,HORIZON-140); x.lineTo(cx+168,HORIZON-152);     // boom, slight rise
+    x.moveTo(cx-46,HORIZON-140); x.lineTo(cx,HORIZON-186);         // A-frame left
+    x.moveTo(cx+46,HORIZON-140); x.lineTo(cx,HORIZON-186);         // A-frame right
+    x.moveTo(cx-46,HORIZON-140); x.lineTo(cx+46,HORIZON-70);       // brace
+    x.moveTo(cx+46,HORIZON-140); x.lineTo(cx-46,HORIZON-70);
+    x.stroke();
+    x.lineWidth = 3.5;
+    x.beginPath();
+    x.moveTo(cx,HORIZON-186); x.lineTo(cx+168,HORIZON-152);        // tie rod to boom tip
+    x.moveTo(cx,HORIZON-186); x.lineTo(cx-70,HORIZON-140);         // back stay
+    x.moveTo(cx+130,HORIZON-149); x.lineTo(cx+130,HORIZON-96);     // hoist cable
+    x.stroke(); x.lineWidth = 8;
+    x.fillStyle = '#16203c'; x.fillRect(cx+114, HORIZON-96, 32, 15);   // hanging container
+    x.fillRect(cx-76, HORIZON-16, 280, 16);                              // ship hull
+    x.fillStyle = '#24335c';
+    x.fillRect(cx-58, HORIZON-30, 44, 14); x.fillRect(cx-6, HORIZON-30, 44, 14); x.fillRect(cx+96, HORIZON-30, 44, 14);
+    x.fillStyle = '#ffd98a'; x.beginPath(); x.arc(cx+168,HORIZON-152,4.5,0,Math.PI*2); x.fill();
+    x.beginPath(); x.arc(cx,HORIZON-186,3.5,0,Math.PI*2); x.fill();
+  }
+  // water — gradient with a soft horizon blend (no hard purple band),
+  // moon reflection column, vertical city-light smears, gentle shimmer
+  const bay = x.createLinearGradient(0,HORIZON,0,640);
+  bay.addColorStop(0,'#2c2450'); bay.addColorStop(0.12,'#1d2c56'); bay.addColorStop(0.45,'#12203f'); bay.addColorStop(1,'#0a142e');
+  x.fillStyle = bay; x.fillRect(0,HORIZON,2048,640-HORIZON);
+  const mist = x.createLinearGradient(0,HORIZON-10,0,HORIZON+26);
+  mist.addColorStop(0,'rgba(140,150,200,0)'); mist.addColorStop(0.5,'rgba(140,150,200,0.20)'); mist.addColorStop(1,'rgba(140,150,200,0)');
+  x.fillStyle = mist; x.fillRect(0,HORIZON-10,2048,36);
+  // vertical reflection smears under the city lights
+  for (let i=0;i<320;i++){
+    const sx = Math.random()*2048, sy = HORIZON+4+Math.random()*150;
+    x.globalAlpha = 0.06+Math.random()*0.20; x.fillStyle = Math.random()<0.65 ? '#ffd98a' : '#9fc0ff';
+    x.fillRect(sx, sy, 2.2, 6+Math.random()*20);
+  }
+  // moon glitter column under the moon (x≈1420)
+  for (let i=0;i<150;i++){
+    const yy = HORIZON + Math.pow(Math.random(),1.4)*190;
+    const spread = 14 + (yy-HORIZON)*0.55;
+    x.globalAlpha = 0.25+Math.random()*0.6; x.fillStyle = '#cfe0ff';
+    x.fillRect(1420 + (Math.random()-0.5)*2*spread, yy, rng(6,26), 2);
+  }
+  // gentle horizontal shimmer (sparse, faint)
+  for (let i=0;i<110;i++){
+    x.globalAlpha = 0.08+Math.random()*0.22; x.fillStyle = Math.random()<0.6 ? '#ffd98a' : '#9fc0ff';
+    x.fillRect(Math.random()*2048, HORIZON+6+Math.random()*180, rng(4,16), 1.6);
+  }
+  x.globalAlpha = 1;
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.repeat.x = -1; return t;
+}
+// Fix round 3: taller backdrop cylinder so portrait frames never show
+// a black band above the sky.
+const backdrop = new THREE.Mesh(
+  new THREE.CylinderGeometry(15, 15, 12, 64, 1, true),
+  new THREE.MeshBasicMaterial({ map: tacomaTexture(), side: THREE.BackSide })
+);
+backdrop.position.y = 3.2; backdrop.rotation.y = Math.PI * 0.15; scene.add(backdrop);
+
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(15, 56),
+  new THREE.MeshStandardMaterial({ color:0x121218, roughness:0.65, metalness:0.05 })
+);
+floor.rotation.x = -Math.PI/2; floor.receiveShadow = true; scene.add(floor);
+
+const turntable = new THREE.Group(); scene.add(turntable);
+// Fix round 1: smaller, quieter turntable so it supports the car instead of swallowing the frame.
+// Fix round 2: darker, rougher disc + dimmer ring so no bright pool swallows the car.
+const disc = new THREE.Mesh(
+  new THREE.CylinderGeometry(2.95, 2.95, 0.09, 56),
+  new THREE.MeshStandardMaterial({ color:0x111118, roughness:0.82, metalness:0.08 })
+);
+disc.position.y = 0.045; disc.receiveShadow = true; turntable.add(disc);
+const ring = new THREE.Mesh(
+  new THREE.TorusGeometry(2.95, 0.009, 8, 90),
+  new THREE.MeshBasicMaterial({ color:0x5b2a9c })
+);
+ring.rotation.x = Math.PI/2; ring.position.y = 0.095; turntable.add(ring);
+
+// Fix round 1: softer key (no blown white pool), side modeling + fill + rim.
+// Fix round 2: gentler key again — modeling light, not a floor pool.
+const key = new THREE.SpotLight(0xffffff, 58, 30, 0.55, 0.9, 1.6);
+key.position.set(4.2, 4.6, 3.2); key.castShadow = true; key.shadow.mapSize.set(2048,2048);
+key.shadow.bias = -0.0004; key.shadow.radius = 4;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xbfd0ff, 0.55);
+fill.position.set(-3.5, 3, 5); scene.add(fill);
+const rim = new THREE.SpotLight(0xc9a7ff, 45, 30, 0.7, 0.7, 1.6);
+rim.position.set(-5, 4, -4.5); scene.add(rim);
+scene.add(new THREE.HemisphereLight(0x4455aa, 0x111118, 0.5));
+
+// ---------- materials ----------
+// Fix round 1: metallic flake via subtle noise roughness map so pink/purple
+// read as metallic wrap, not flat plastic.
+function flakeTexture(){
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const x = c.getContext('2d'); x.fillStyle = '#d9d9d9'; x.fillRect(0,0,256,256);
+  for (let i=0;i<9000;i++){
+    const v = 170 + Math.floor(Math.random()*85);
+    x.fillStyle = `rgb(${v},${v},${v})`;
+    x.fillRect(Math.random()*256, Math.random()*256, 1.4, 1.4);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(7,7); return t;
+}
+const paint = new THREE.MeshPhysicalMaterial({
+  color: 0x26055a, metalness: 0.55, roughness: 0.3,
+  clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 0.68,
+  roughnessMap: flakeTexture()
+});
+// Fix round 1: calmer glass — no white frost glare stripe; interior shows through.
+// Fix round 2: kill the rear-glass white glare (no clearcoat, faint env reflection).
+const glassMat = new THREE.MeshPhysicalMaterial({
+  color: 0x05070c, metalness: 0, roughness: 0.6, transparent: true, opacity: 0.80,
+  clearcoat: 0, envMapIntensity: 0.06, side: THREE.DoubleSide
+});
+const mirrorGlassMat = new THREE.MeshStandardMaterial({ color:0xcfd8e8, metalness:1, roughness:0.06, envMapIntensity:1.2 });
+const smokedLens = new THREE.MeshPhysicalMaterial({
+  color: 0x1a1d24, metalness: 0.1, roughness: 0.12, transparent: true, opacity: 0.6,
+  clearcoat: 1, envMapIntensity: 1.0
+});
+const clearLens = new THREE.MeshPhysicalMaterial({
+  color: 0xdfe8f2, metalness: 0.1, roughness: 0.05, transparent: true, opacity: 0.45,
+  clearcoat: 1, envMapIntensity: 1.1
+});
+const pinkPony = new THREE.MeshPhysicalMaterial({
+  color: 0xff2e9a, metalness: 0.55, roughness: 0.25, clearcoat: 1,
+  emissive: 0x5c0a34, emissiveIntensity: 0.9
+});
+const rimMat = new THREE.MeshStandardMaterial({ color:0x15151c, metalness:0.85, roughness:0.35 });
+const lipMat = new THREE.MeshStandardMaterial({ color:0xe6ebf4, metalness:1, roughness:0.08 });
+// Fix round 1: tire tread bump so tires read as rubber, not plastic donuts.
+function treadTexture(){
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const x = c.getContext('2d'); x.fillStyle = '#808080'; x.fillRect(0,0,256,64);
+  x.strokeStyle = '#2a2a2a'; x.lineWidth = 5;
+  for (let i=-2;i<18;i++){
+    x.beginPath(); x.moveTo(i*16, 64); x.lineTo(i*16+18, 0); x.stroke();
+    x.beginPath(); x.moveTo(i*16+8, 64); x.lineTo(i*16+26, 0); x.stroke();
+  }
+  x.fillStyle = '#3a3a3a'; x.fillRect(0,28,256,7);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(20,1); return t;
+}
+const tireMat = new THREE.MeshStandardMaterial({ color:0x0a0a0c, roughness:0.98, bumpMap: treadTexture(), bumpScale: 2.4 });
+const blackTrim = new THREE.MeshStandardMaterial({ color:0x101014, roughness:0.6, metalness:0.2 });
+// Fix round 2: darker cabin so seats/dash read as silhouettes, not grey blocks.
+const interiorMat = new THREE.MeshStandardMaterial({ color:0x1d1d28, roughness:0.95, metalness:0.05 });
+const seatMat = new THREE.MeshStandardMaterial({ color:0x17171f, roughness:0.92, metalness:0.05 });
+const badgeMat = new THREE.MeshStandardMaterial({ color:0x2a2e38, metalness:0.9, roughness:0.3 });
+// (grilleMatShared removed in the SN95 swap — the SN95 model carries its own grille meshes)
+
+// ---------- car (SN95 swap, Dec 16, 2026) ----------
+// True 1994–1998 SN95 body: "1996 Jack Roush Edition Ford Mustang GT" by
+// Ddiaz Design via Sketchfab, CC BY-NC-SA (credit in the note + README).
+// Decimated 225,429 → 90,472 tris (gltf-transform simplify); engine mesh
+// hidden → ~72.6k visible. Roush differences neutralized: windshield
+// banner (glass texture replaced), ROUSH/GT badges (badge texture edited),
+// pony split out + enlarged to read like Boo's emblem, body-color mirrors.
+const carGroup = new THREE.Group(); turntable.add(carGroup);
+let spoiler, stripeGroup, decal253, quarterDecal, lipRings = [], ponyMesh = null;
+const loader = new GLTFLoader();
+
+const chromeMat = new THREE.MeshStandardMaterial({ color:0xd7dde8, metalness:1, roughness:0.15, envMapIntensity:1.1 });
+const lampMat = new THREE.MeshPhysicalMaterial({ color:0xffffff, metalness:0.05, roughness:0.35, clearcoat:1, clearcoatRoughness:0.08, envMapIntensity:0.9 });
+const tailMat = new THREE.MeshPhysicalMaterial({ color:0xffffff, metalness:0.05, roughness:0.3, clearcoat:1, clearcoatRoughness:0.08, envMapIntensity:0.9, emissive:0x400810, emissiveIntensity:1.0 });
+const frontLensMeshes = [];
+const redLensMat = new THREE.MeshPhysicalMaterial({ color:0xa8121e, metalness:0.05, roughness:0.2, clearcoat:1, transparent:true, opacity:0.95, emissive:0x38030a, emissiveIntensity:0.85 });
+const amberLensMat = new THREE.MeshPhysicalMaterial({ color:0xb35c08, metalness:0.05, roughness:0.25, clearcoat:1, transparent:true, opacity:0.9 });
+const rimTintMat = new THREE.MeshStandardMaterial({ color:0x23232a, metalness:0.55, roughness:0.42, envMapIntensity:0.8 });
+const tireTexMat = new THREE.MeshStandardMaterial({ color:0x8a8a8a, roughness:0.95, metalness:0.0 });
+
+// split a mesh's triangles into two meshes by a centroid predicate (local coords)
+function splitMesh(mesh, pred){
+  const geo = mesh.geometry;
+  const pos = geo.attributes.position, nor = geo.attributes.normal, uv = geo.attributes.uv;
+  const idx = geo.index.array;
+  const groups = [[], []];
+  const c = new THREE.Vector3(), v = new THREE.Vector3();
+  for (let i=0;i<idx.length;i+=3){
+    c.set(0,0,0);
+    for (let k=0;k<3;k++){ v.fromBufferAttribute(pos, idx[i+k]); c.add(v); }
+    c.multiplyScalar(1/3);
+    groups[pred(c) ? 1 : 0].push(idx[i], idx[i+1], idx[i+2]);
+  }
+  return groups.map(g=>{
+    // compact: remap only the vertices this group uses (correct bboxes)
+    const remap = new Map(); const np = [], nn = [], nu = [], ni = [];
+    const v = new THREE.Vector3();
+    for (const vi of g){
+      if (!remap.has(vi)){
+        remap.set(vi, remap.size);
+        v.fromBufferAttribute(pos, vi); np.push(v.x, v.y, v.z);
+        if (nor){ v.fromBufferAttribute(nor, vi); nn.push(v.x, v.y, v.z); }
+        if (uv) nu.push(uv.getX(vi), uv.getY(vi));
+      }
+      ni.push(remap.get(vi));
+    }
+    const ng = new THREE.BufferGeometry();
+    ng.setAttribute('position', new THREE.Float32BufferAttribute(np, 3));
+    if (nor) ng.setAttribute('normal', new THREE.Float32BufferAttribute(nn, 3));
+    if (uv) ng.setAttribute('uv', new THREE.Float32BufferAttribute(nu, 2));
+    ng.setIndex(ni);
+    const m = new THREE.Mesh(ng, mesh.material);
+    m.castShadow = true; m.receiveShadow = true;
+    return m;
+  });
+}
+// edit a GLTF texture on a canvas (flipY=false to match GLTF UVs)
+function editedTexture(origTex, draw){
+  const img = origTex.image;
+  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+  const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+  draw(x, c.width, c.height);
+  const t = new THREE.CanvasTexture(c);
+  t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+function textDecal(text, w, h){
+  const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  const x = c.getContext('2d');
+  x.clearRect(0,0,512,256);
+  x.font = 'italic 900 168px "Arial Black", Arial, sans-serif';
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.shadowColor = 'rgba(0,0,0,0.55)'; x.shadowBlur = 6; x.shadowOffsetY = 4;
+  x.lineWidth = 14; x.strokeStyle = 'rgba(20,8,40,0.85)';
+  x.strokeText(text, 256, 132);
+  const grad = x.createLinearGradient(0,40,0,220);
+  grad.addColorStop(0,'#ffffff'); grad.addColorStop(0.55,'#ffd7ee'); grad.addColorStop(1,'#ff2e9a');
+  x.fillStyle = grad; x.fillText(text, 256, 132);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const geo = new THREE.PlaneGeometry(w, h, 16, 1);
+  const p = geo.attributes.position;
+  for (let i=0;i<p.count;i++){
+    const lx = p.getX(i);
+    p.setZ(i, -0.035 * Math.pow(Math.abs(lx)/(w/2), 2));
+  }
+  geo.computeVertexNormals();
+  return new THREE.Mesh(geo,
+    new THREE.MeshBasicMaterial({ map:t, transparent:true, polygonOffset:true, polygonOffsetFactor:-3 }));
+}
+function quarterDecalMesh(){
+  const c = document.createElement('canvas'); c.width = 320; c.height = 320;
+  const x = c.getContext('2d');
+  x.clearRect(0,0,320,320);
+  x.fillStyle = 'rgba(240,244,255,0.95)';
+  x.font = 'italic 900 128px "Arial Black", Arial'; x.textAlign = 'center';
+  x.fillText('253', 160, 140);
+  x.font = '700 44px Arial'; x.fillText('TACOMA', 160, 205);
+  x.beginPath(); x.moveTo(70,262); x.lineTo(160,218); x.lineTo(250,262); x.closePath(); x.fill();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.34),
+    new THREE.MeshBasicMaterial({ map:t, transparent:true, polygonOffset:true, polygonOffsetFactor:-3 }));
+}
+function plateTexture(){
+  const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  const x = c.getContext('2d');
+  x.fillStyle = '#eef1f6'; x.fillRect(0,0,512,256);
+  x.strokeStyle = '#8a93a8'; x.lineWidth = 8; x.strokeRect(6,6,500,244);
+  x.fillStyle = '#1b3a7a'; x.fillRect(10,10,492,52);
+  x.fillStyle = '#fff'; x.font = '700 34px Arial'; x.textAlign = 'center';
+  x.fillText('WASHINGTON', 256, 47);
+  const cols = ['#b9c4d8','#8fa3c4','#d7dee9','#6f86ad','#c3cede'];
+  for (let ry=0;ry<4;ry++) for (let rx=0;rx<10;rx++){
+    x.fillStyle = cols[Math.floor(Math.random()*cols.length)];
+    x.fillRect(86+rx*34, 84+ry*26, 30, 22);
+  }
+  x.fillStyle = '#1b3a7a'; x.font = '600 24px Arial';
+  x.fillText('EVERGREEN STATE', 256, 232);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+function contactShadowTexture(){
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(128,128,10,128,128,126);
+  g.addColorStop(0,'rgba(0,0,0,0.85)'); g.addColorStop(0.55,'rgba(0,0,0,0.45)'); g.addColorStop(1,'rgba(0,0,0,0)');
+  x.fillStyle = g; x.fillRect(0,0,256,256);
+  return new THREE.CanvasTexture(c);
+}
+
+loader.load('./models/mustang-sn95-simplified.glb', (gltf)=>{
+  const car = gltf.scene;
+  const box = new THREE.Box3().setFromObject(car);
+  const size = box.getSize(new THREE.Vector3());
+  const len = Math.max(size.x, size.z);
+  const s = 4.65 / len;
+  car.scale.setScalar(s);
+  const c = box.getCenter(new THREE.Vector3());
+  car.position.set(-c.x*s, -box.min.y*s + 0.085, -c.z*s);
+  carGroup.add(car);
+  turntable.rotation.y = 0;
+  scene.updateMatrixWorld(true);
+
+  const plateTex = plateTexture();
+  const plateM = new THREE.MeshStandardMaterial({ map: plateTex, emissiveMap: plateTex, emissive: 0x999999, roughness: 0.35, metalness: 0.1, side: THREE.DoubleSide });
+
+  const wheelMeshes = [];
+  car.traverse(o=>{
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true;
+    const matName = (o.material && o.material.name) || '';
+    const nm = (o.name + ' ' + matName).toLowerCase();
+    // hidden: engine + engine-bay stickers (hood stays closed; saves ~18k tris)
+    if (/enginea_material|textureda_material/.test(nm)) { o.visible = false; return; }
+    // caliper badge decals (tiny ROUSH text) — hide
+    if (/calliperbadgea/.test(nm)) { o.visible = false; return; }
+    if (/paint_material/.test(nm)) {
+      // split the pedestal spoiler out of the paint mesh so it can toggle
+      const [body, sp] = splitMesh(o, p => p.z < -1.80 && p.y > 0.925);
+      body.material = paint; sp.material = paint;
+      o.parent.add(body); o.parent.add(sp);
+      spoiler = sp; o.visible = false;
+    }
+    else if (/coloured_material/.test(nm) && /coloured_geo/.test(nm)) {
+      // mirrors + door handles + lower body kit → body color; rest stays trim
+      const isExhaustTip = p => p.y < 0.24 && p.z > -0.92 && p.z < -0.33 && Math.abs(p.x) > 0.78;
+      const [trim, bodyCol] = splitMesh(o, p => !isExhaustTip(p) && (
+        (Math.abs(p.x) > 0.84 && p.y > 0.82 && p.y < 0.96 && p.z > 0.24 && p.z < 0.52) ||   // mirrors
+        (Math.abs(p.x) > 0.86 && p.y > 0.66 && p.y < 0.82 && p.z > -0.32 && p.z < 0.12) ||  // handles
+        (p.y < 0.50 && Math.abs(p.x) > 0.74) ||                                            // side skirts / lower body
+        (p.z > 1.82 && p.y < 0.68) || (p.z < -1.88 && p.y < 0.62)));                       // valances
+      bodyCol.material = paint;
+      trim.material = blackTrim;   // window trim / cowl / scoop inserts / exhaust tips
+      o.parent.add(trim); o.parent.add(bodyCol);
+      o.visible = false;
+    }
+    else if (/badgea_material/.test(nm)) {
+      // clear ROUSH / GT / Stage-3 / pony art; keep the Ford oval.
+      const badgeMat = new THREE.MeshStandardMaterial({
+        map: editedTexture(o.material.map, (x)=>{
+          x.clearRect(0, 0, 512, 216);        // GT + ROUSH badges
+          x.clearRect(0, 216, 212, 120);      // small oval + Stage 3 script + stray circle
+          x.clearRect(0, 328, 512, 184);      // pony art (pony is its own mesh now)
+        }),
+        transparent: true, metalness: 0.6, roughness: 0.35, envMapIntensity: 0.9,
+        polygonOffset: true, polygonOffsetFactor: -2
+      });
+      const [badges, pony] = splitMesh(o, p => p.z > 1.9);
+      badges.material = badgeMat;
+      // enlarge the grille pony so it reads like Boo's emblem, not a speck
+      pony.geometry.computeBoundingBox();
+      const pc = pony.geometry.boundingBox.getCenter(new THREE.Vector3());
+      pony.geometry.translate(-pc.x, -pc.y, -pc.z);
+      pony.geometry.scale(2.15, 2.15, 1.4);
+      pony.geometry.translate(pc.x, pc.y, pc.z + 0.012);
+      pony.material = pinkPony;
+      o.parent.add(badges); o.parent.add(pony);
+      ponyMesh = pony; o.visible = false;
+    }
+    else if (/manufacturerplatea/.test(nm)) o.material = plateM;
+    else if (/windowa_material|black_window/.test(nm)) o.material = glassMat;   // also removes the ROUSH windshield banner
+    else if (/lighta_material/.test(nm)) {
+      // split lamps front/rear so "smoked" only darkens the headlights
+      lampMat.map = o.material.map; lampMat.needsUpdate = true;
+      tailMat.map = editedTexture(o.material.map, (x)=>{
+        // rear lamp tris sample the whole atlas — redden it all (tailMat
+        // only ever applies to the rear split), then restore the clear
+        // reverse-lamp patch from the original art.
+        x.globalCompositeOperation = 'multiply';
+        x.fillStyle = '#ff5040'; x.fillRect(0, 0, 512, 512);
+        x.globalCompositeOperation = 'source-over';
+        x.save(); x.beginPath(); x.rect(228, 338, 238, 168); x.clip();
+        x.drawImage(o.material.map.image, 0, 0); x.restore();
+      });
+      tailMat.needsUpdate = true;
+      const [rear, front] = splitMesh(o, p => p.z > 0.2);
+      front.material = lampMat; rear.material = tailMat;
+      o.parent.add(front); o.parent.add(rear); o.visible = false;
+    }
+    else if (/light_glass/.test(nm)) {
+      const [rear, front] = splitMesh(o, p => p.z > 0.2);
+      front.material = smokedLens; rear.material = redLensMat;
+      o.parent.add(front); o.parent.add(rear); o.visible = false;
+      frontLensMeshes.push(front);
+    }
+    else if (/red_glass/.test(nm)) { o.material = redLensMat; o.position.z -= 0.012; }
+    else if (/orange_glass/.test(nm)) o.material = amberLensMat;
+    else if (/wheel1a/.test(nm)) wheelMeshes.push(o);
+    else if (/interior_color_2|interiorcolourzonea|interiortillingcolourzonea/.test(nm)) o.material = interiorMat;
+    else if (/interiora_material/.test(nm)) {
+      // dash/cluster texture carried Roush script + a bright yellow block
+      // that glowed through the windshield base — plain dark interior instead
+      // (geometry still gives dash/seat silhouettes through the tinted glass).
+      o.material = interiorMat;
+    }
+    else if (/carbon1m/.test(nm)) o.material = blackTrim;
+  });
+
+  // wheels: split tire (outer ring) from rim (inner) by local radius;
+  // paint over the ROUSH center-cap text in the shared wheel texture.
+  const wheelTex = editedTexture(wheelMeshes[0].material.map, (x)=>{
+    x.fillStyle = '#101013'; x.fillRect(4, 4, 212, 62);        // ROUSH cap text
+    x.fillRect(4, 358, 86, 118);                               // tire brand lettering block
+  });
+  tireTexMat.map = wheelTex; tireTexMat.needsUpdate = true;
+  rimTintMat.map = wheelTex; rimTintMat.needsUpdate = true;
+  const wheelCenters = [];
+  for (const w of wheelMeshes){
+    const [rim, tire] = splitMesh(w, p => Math.hypot(p.y, p.z) > 0.238);
+    rim.material = rimTintMat; tire.material = tireTexMat;
+    w.parent.add(rim); w.parent.add(tire);
+    w.visible = false;
+    scene.updateMatrixWorld(true);
+    const wb = new THREE.Box3().setFromObject(tire);
+    wheelCenters.push(wb.getCenter(new THREE.Vector3()));
+    // polished lip ring on the outer face
+    const ctr = wb.getCenter(new THREE.Vector3());
+    const outerX = ctr.x > 0 ? wb.max.x - 0.012 : wb.min.x + 0.012;
+    const ringM = new THREE.Mesh(new THREE.TorusGeometry(0.232*s, 0.011, 10, 48), lipMat);
+    ringM.position.set(outerX, ctr.y, ctr.z);
+    ringM.rotation.y = Math.PI/2;
+    carGroup.add(ringM); lipRings.push(ringM);
+  }
+  // grounding: contact shadows at every tire + underbody blob
+  const shadowTex = contactShadowTexture();
+  const blob = new THREE.Mesh(new THREE.PlaneGeometry(4.9, 2.5),
+    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.55, depthWrite: false }));
+  blob.rotation.x = -Math.PI/2; blob.position.y = 0.093; blob.renderOrder = 1; carGroup.add(blob);
+  for (const wc of wheelCenters){
+    const cs = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.62),
+      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.95, depthWrite: false }));
+    cs.rotation.x = -Math.PI/2; cs.position.set(wc.x, 0.095, wc.z); cs.renderOrder = 1; carGroup.add(cs);
+  }
+
+  // stripes: ribbons raycast onto the SN95 top surfaces (hood/roof/trunk),
+  // breaking at the glass — no floating planks, no overhang.
+  const ray = new THREE.Raycaster();
+  const topHit = (x, z)=>{
+    ray.set(new THREE.Vector3(x, 3, z), new THREE.Vector3(0,-1,0));
+    const hits = ray.intersectObject(car, true).filter(h=>h.object.isMesh && h.object.visible);
+    for (const h of hits){
+      if (h.object.material === paint) return h.point.y;
+      if (h.object.material === glassMat) return null;   // glass break
+    }
+    return null;
+  };
+  const rearHit = (x, y)=>{
+    ray.set(new THREE.Vector3(x, y, -6), new THREE.Vector3(0,0,1));
+    const hits = ray.intersectObject(car, true).filter(h=>h.object.isMesh && h.object.visible);
+    for (const h of hits) if (h.object.material === paint) return h.point.z;
+    return null;
+  };
+  stripeGroup = new THREE.Group();
+  {
+    const m = new THREE.MeshPhysicalMaterial({ color:0xffffff, metalness:0.25, roughness:0.32, clearcoat:1, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-4 });
+    const W = 0.23;
+    for (const sx of [-0.165, 0.165]){
+      const runs = []; let run = [];
+      for (let z=2.30; z>=-2.34; z-=0.04){
+        const y = topHit(sx, z);
+        if (y === null){ if (run.length > 1) runs.push(run); run = []; }
+        else run.push([z, y]);
+      }
+      if (run.length > 1) runs.push(run);
+      // extend the last (trunk) run down the rear face
+      const last = runs[runs.length-1];
+      if (last){
+        for (let y=0.94; y>=0.74; y-=0.05){
+          const z = rearHit(sx, y);
+          if (z !== null) last.push([z - 0.004, y]);
+        }
+      }
+      for (const r of runs){
+        const pos = [], idx = [];
+        r.forEach(([z,y], i)=>{
+          pos.push(sx-W/2, y+0.006, z, sx+W/2, y+0.006, z);
+          if (i>0){ const a=(i-1)*2; idx.push(a, a+1, a+2, a+1, a+3, a+2); }
+        });
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setIndex(idx); geo.computeVertexNormals();
+        const mesh = new THREE.Mesh(geo, m); mesh.renderOrder = 2; stripeGroup.add(mesh);
+      }
+    }
+  }
+  stripeGroup.visible = false; carGroup.add(stripeGroup);
+
+  // decals raycast onto door + quarter glass
+  const sideHit = (side, y, z)=>{
+    ray.set(new THREE.Vector3(side*6, y, z), new THREE.Vector3(-side,0,0));
+    const hits = ray.intersectObject(car, true).filter(h=>h.object.isMesh && h.object.visible);
+    return hits.length ? hits[0].point.x : side*0.92;
+  };
+  decal253 = new THREE.Group();
+  for (const side of [1,-1]){
+    const d = textDecal('253', 0.92, 0.46);
+    d.position.set(sideHit(side, 0.55, 0.15) + side*0.012, 0.55, 0.15);
+    d.rotation.y = side*Math.PI/2;
+    decal253.add(d);
+  }
+  decal253.visible = false; carGroup.add(decal253);
+  quarterDecal = new THREE.Group();
+  for (const side of [1,-1]){
+    const d = quarterDecalMesh();
+    d.position.set(sideHit(side, 1.02, -1.15) + side*0.012, 1.02, -1.15);
+    d.rotation.y = side*Math.PI/2;
+    quarterDecal.add(d);
+  }
+  quarterDecal.visible = false; carGroup.add(quarterDecal);
+
+  // front plate (the model only carries a rear plate)
+  const faceZ = (y)=>{
+    let best = -Infinity;
+    for (const rx of [-0.2,-0.1,0,0.1,0.2]){
+      ray.set(new THREE.Vector3(rx, y, 6), new THREE.Vector3(0,0,-1));
+      const hits = ray.intersectObject(car, true).filter(h=>h.object.isMesh && h.object.visible);
+      if (hits.length) best = Math.max(best, hits[0].point.z);
+    }
+    return isFinite(best) ? best : 2.32;
+  };
+  const plateGeo = new THREE.PlaneGeometry(0.34, 0.17, 12, 1);
+  { const p = plateGeo.attributes.position;
+    for (let i=0;i<p.count;i++){ const lx = p.getX(i); p.setZ(i, -0.04 * Math.pow(Math.abs(lx)/0.17, 2)); }
+    plateGeo.computeVertexNormals(); }
+  const plate = new THREE.Mesh(plateGeo, plateM);
+  plate.position.set(0, 0.42, faceZ(0.42) + 0.02); carGroup.add(plate);
+
+  applyShot();
+  window.__ready = true;
+}, undefined, (e)=>{ console.error(e); window.__ready = 'err'; });
+
+// ---------- state / UI ----------
+const state = { color:'Boo purple', finish:'Gloss', stripes:'None', wheels:'Black + silver lip', spoiler:true, d253:false, quarter:false, spin:true, smoked:true, pony:true };
+const COLORS = [
+  ['Boo purple', 0x26055a], ['Plum', 0x4a145e], ['Hot pink', 0xff2e9a], ['Black', 0x0c0c10],
+  ['Mint', 0x9fe8c9], ['White', 0xf2f2f5], ['Color-shift', 'shift'], ['Midnight blue', 0x1b2a6e], ['Candy red', 0xb01030]
+];
+const FINISHES = { Gloss:{roughness:0.3, metalness:0.5, clearcoat:1, ccr:0.06},
+  Satin:{roughness:0.45, metalness:0.4, clearcoat:0.5, ccr:0.25},
+  Matte:{roughness:0.85, metalness:0.15, clearcoat:0, ccr:0.4},
+  Metallic:{roughness:0.26, metalness:0.9, clearcoat:1, ccr:0.12} };
+function applyMods(){
+  // SN95: smoked = darkened lamp texture + dark lens overlay; pony = pink/chrome
+  lampMat.color.set(state.smoked ? 0x4a505c : 0xffffff);
+  lampMat.roughness = state.smoked ? 0.16 : 0.35;
+  lampMat.needsUpdate = true;
+  if (ponyMesh) ponyMesh.material = state.pony ? pinkPony : chromeMat;
+  for (const f of frontLensMeshes) f.material = state.smoked ? smokedLens : clearLens;
+}
+function applyPaint(){
+  const c = COLORS.find(x=>x[0]===state.color)[1];
+  if (c === 'shift'){
+    // Fix round 1: gentler iridescence — purple↔pink, no primer-blue patch.
+    paint.color.set(0x3d078f); paint.iridescence = 0.45; paint.iridescenceIOR = 1.2;
+    paint.iridescenceThicknessRange = [340, 480];
+  } else { paint.color.set(c); paint.iridescence = 0; }
+  const f = FINISHES[state.finish];
+  paint.roughness = f.roughness; paint.metalness = f.metalness;
+  paint.clearcoat = f.clearcoat; paint.clearcoatRoughness = f.ccr;
+  // metallic flake depth for hot pink / candy so they never read as flat plastic
+  if (state.color === 'Hot pink' || state.color === 'Candy red'){
+    paint.metalness = Math.min(1, f.metalness + 0.25); paint.envMapIntensity = 0.95;
+  } else paint.envMapIntensity = 0.68;
+  // Fix round 2: matte keeps the same deep hue (round 1 washed to lavender).
+  // Fix round 2b: diffuse light still lifts matte — deepen the color itself.
+  if (state.finish === 'Matte'){ paint.envMapIntensity = 0.26; paint.color.multiplyScalar(0.55); }
+  paint.needsUpdate = true;
+}
+function applyStripes(){
+  if (!stripeGroup) return;
+  if (state.stripes === 'None'){ stripeGroup.visible = false; return; }
+  const col = { White:0xffffff, Black:0x0c0c10, Pink:0xff2e9a }[state.stripes];
+  stripeGroup.children.forEach(m=>m.material.color.set(col));
+  stripeGroup.visible = true;
+}
+function applyWheels(){
+  const w = state.wheels;
+  if (w.startsWith('Black')) rimTintMat.color.set(0x23232a);
+  else if (w === 'Silver') rimTintMat.color.set(0xb8bec9);
+  else if (w === 'Pink') rimTintMat.color.set(0xff2e9a);
+  lipRings.forEach(r=>r.visible = w.includes('silver lip'));
+}
+function applyExtras(){
+  if (spoiler) spoiler.visible = state.spoiler;
+  if (decal253) decal253.visible = state.d253;
+  if (quarterDecal) quarterDecal.visible = state.quarter;
+}
+function btn(label, parent, on, fn){
+  const b = document.createElement('button'); b.textContent = label; if (on) b.className = 'on';
+  b.onclick = ()=>{ fn(); refresh(); }; parent.appendChild(b); return b;
+}
+function refresh(){
+  document.querySelectorAll('#colors .sw').forEach((el,i)=>el.classList.toggle('on', COLORS[i][0]===state.color));
+  document.querySelectorAll('#finishes button').forEach(el=>el.classList.toggle('on', el.textContent===state.finish));
+  document.querySelectorAll('#stripes button').forEach(el=>el.classList.toggle('on', el.textContent===state.stripes));
+  document.querySelectorAll('#wheels button').forEach(el=>el.classList.toggle('on', el.textContent===state.wheels));
+  document.querySelectorAll('#extras button').forEach(el=>{
+    const k = el.dataset.k; el.classList.toggle('on', !!state[k]);
+  });
+  applyPaint(); applyStripes(); applyWheels(); applyExtras(); applyMods();
+}
+const colorsEl = document.getElementById('colors');
+COLORS.forEach(([name, val])=>{
+  const b = document.createElement('button'); b.className = 'sw'; b.title = name;
+  b.style.background = val==='shift' ? 'linear-gradient(135deg,#7b1fd4,#ff2e9a)' : '#'+val.toString(16).padStart(6,'0');
+  b.onclick = ()=>{ state.color = name; refresh(); };
+  colorsEl.appendChild(b);
+});
+Object.keys(FINISHES).forEach(f=>btn(f, document.getElementById('finishes'), f===state.finish, ()=>state.finish=f));
+['None','White','Black','Pink'].forEach(s=>btn(s, document.getElementById('stripes'), s===state.stripes, ()=>state.stripes=s));
+['Black + silver lip','Silver','Pink','Black'].forEach(w=>btn(w, document.getElementById('wheels'), w===state.wheels, ()=>state.wheels=w));
+const extrasEl = document.getElementById('extras');
+[['Spoiler','spoiler'],['Smoked headlights','smoked'],['Pink pony','pony'],['253 decal','d253'],['Quarter-window decal','quarter']].forEach(([label,k])=>{
+  const b = btn(label, extrasEl, state[k], ()=>state[k]=!state[k]); b.dataset.k = k;
+});
+// Fix round 1: closer, lower cameras — car fills the frame, no toy-on-a-plate.
+// Fix round 2: lower still, eye-level-ish, so she stands next to her car.
+const VIEWS = { 'Front 3/4':[3.25,1.05,3.75], 'Side':[5.2,0.95,0.1], 'Rear 3/4':[-3.25,1.15,-3.75], 'Front':[0,1.0,5.4], 'Top':[0.01,6.8,0.01] };
+Object.entries(VIEWS).forEach(([name,p])=>btn(name, document.getElementById('views'), false, ()=>{
+  camera.position.set(...p); controls.target.set(0,0.55,0);
+}));
+document.getElementById('spinBtn').onclick = (e)=>{ state.spin = !state.spin; e.target.textContent = 'Turntable: ' + (state.spin?'on':'off'); };
+
+// ---------- engine sound (synthesized, subtle) ----------
+let audio = null;
+document.getElementById('engineBtn').onclick = (e)=>{
+  if (audio){ audio.stop(); audio = null; e.target.textContent = 'Start engine'; return; }
+  const ctx = new (window.AudioContext||window.webkitAudioContext)();
+  const gain = ctx.createGain(); gain.gain.value = 0.0; gain.connect(ctx.destination);
+  const filter = ctx.createBiquadFilter(); filter.type='lowpass'; filter.frequency.value = 320; filter.connect(gain);
+  const o1 = ctx.createOscillator(); o1.type='sawtooth'; o1.frequency.value = 52;
+  const o2 = ctx.createOscillator(); o2.type='square'; o2.frequency.value = 78;
+  const g2 = ctx.createGain(); g2.gain.value = 0.4;
+  o1.connect(filter); o2.connect(g2); g2.connect(filter);
+  o1.start(); o2.start();
+  gain.gain.linearRampToValueAtTime(0.12, ctx.currentTime + 0.5);
+  const rev = ()=>{ if(!audio) return; const t=ctx.currentTime;
+    o1.frequency.linearRampToValueAtTime(95, t+0.5); o1.frequency.linearRampToValueAtTime(54, t+1.3);
+    o2.frequency.linearRampToValueAtTime(140, t+0.5); o2.frequency.linearRampToValueAtTime(80, t+1.3); };
+  const iv = setInterval(rev, 4200); rev();
+  audio = { stop(){ clearInterval(iv); gain.gain.linearRampToValueAtTime(0, ctx.currentTime+0.3);
+    setTimeout(()=>ctx.close(), 400); } };
+  e.target.textContent = 'Stop engine';
+};
+
+// ---------- in-VR control panel (Fix round 2) ----------
+// A floating panel beside the car, visible only inside the headset.
+// Point a controller at a swatch/button and pull the trigger.
+const panelGroup = new THREE.Group();
+panelGroup.position.set(1.85, 1.02, 2.15);
+panelGroup.lookAt(XR_RIG_POS.x, 1.25, XR_RIG_POS.z);
+panelGroup.visible = false;
+scene.add(panelGroup);
+const panelCanvas = document.createElement('canvas'); panelCanvas.width = 1024; panelCanvas.height = 640;
+const panelTex = new THREE.CanvasTexture(panelCanvas); panelTex.colorSpace = THREE.SRGBColorSpace; panelTex.anisotropy = 8;
+const panelMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.625),
+  new THREE.MeshBasicMaterial({ map: panelTex, transparent: true }));
+panelGroup.add(panelMesh);
+const panelBack = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.645, 0.02),
+  new THREE.MeshStandardMaterial({ color:0x17102a, roughness:0.6, metalness:0.2 }));
+panelBack.position.z = -0.012; panelGroup.add(panelBack);
+const panelButtons = [];
+function addPanelButton(cx, cy, w, h, action){
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w/1024, h/640),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+  m.position.set((cx/1024 - 0.5) * 1.0, (0.5 - cy/640) * 0.625, 0.004);
+  m.userData.action = action; panelGroup.add(m); panelButtons.push(m); return m;
+}
+const cycle = (arr, cur)=>arr[(arr.indexOf(cur)+1) % arr.length];
+COLORS.forEach(([name], i)=>{
+  const col = i % 5, row = Math.floor(i/5);
+  addPanelButton(150 + col*180, 168 + row*104, 92, 92, ()=>{ state.color = name; });
+});
+addPanelButton(180, 392, 300, 72, ()=>{ state.finish = cycle(Object.keys(FINISHES), state.finish); });
+addPanelButton(512, 392, 300, 72, ()=>{ state.stripes = cycle(['None','White','Black','Pink'], state.stripes); });
+addPanelButton(844, 392, 300, 72, ()=>{ state.wheels = cycle(['Black + silver lip','Silver','Pink','Black'], state.wheels); });
+addPanelButton(180, 484, 300, 72, ()=>{ state.pony = !state.pony; });
+addPanelButton(512, 484, 300, 72, ()=>{ state.smoked = !state.smoked; });
+addPanelButton(844, 484, 300, 72, ()=>{ state.spin = !state.spin; });
+addPanelButton(180, 576, 300, 72, ()=>{ state.spoiler = !state.spoiler; });
+addPanelButton(512, 576, 300, 72, ()=>{ state.d253 = !state.d253; });
+addPanelButton(844, 576, 300, 72, ()=>{ state.quarter = !state.quarter; });
+function drawPanel(){
+  const x = panelCanvas.getContext('2d');
+  x.clearRect(0,0,1024,640);
+  x.fillStyle = 'rgba(16,12,28,0.95)';
+  x.beginPath(); x.roundRect(6,6,1012,628,28); x.fill();
+  x.strokeStyle = '#7b3fd4'; x.lineWidth = 4; x.stroke();
+  x.fillStyle = '#e9c8ff'; x.font = '700 44px system-ui, sans-serif'; x.textAlign = 'center';
+  x.fillText('Mustang Wrap Studio', 512, 64);
+  x.fillStyle = '#b9a8d9'; x.font = '400 25px system-ui, sans-serif';
+  x.fillText('Point and pull the trigger', 512, 100);
+  COLORS.forEach(([name, val], i)=>{
+    const cx = 150 + (i%5)*180, cy = 168 + Math.floor(i/5)*104;
+    x.beginPath(); x.arc(cx, cy, 42, 0, Math.PI*2);
+    if (val === 'shift'){ const g = x.createLinearGradient(cx-42,cy-42,cx+42,cy+42); g.addColorStop(0,'#7b1fd4'); g.addColorStop(1,'#ff2e9a'); x.fillStyle = g; }
+    else x.fillStyle = '#'+val.toString(16).padStart(6,'0');
+    x.fill();
+    x.lineWidth = state.color===name ? 7 : 2; x.strokeStyle = state.color===name ? '#ffffff' : '#5b2a8c'; x.stroke();
+  });
+  const btnDraw = (cx, cy, label, val, on)=>{
+    x.fillStyle = on ? '#7b1fd4' : '#241640';
+    x.beginPath(); x.roundRect(cx-150, cy-36, 300, 72, 16); x.fill();
+    x.strokeStyle = '#5b2a8c'; x.lineWidth = 2; x.stroke();
+    x.fillStyle = '#eee'; x.font = '600 27px system-ui, sans-serif';
+    x.fillText(val ? `${label}: ${val}` : label, cx, cy+9);
+  };
+  btnDraw(180, 392, 'Finish', state.finish, true);
+  btnDraw(512, 392, 'Stripes', state.stripes, state.stripes!=='None');
+  btnDraw(844, 392, 'Wheels', state.wheels.replace('Black + silver lip','Black+lip'), true);
+  btnDraw(180, 484, 'Pink pony', state.pony?'On':'Off', state.pony);
+  btnDraw(512, 484, 'Smoked lights', state.smoked?'On':'Off', state.smoked);
+  btnDraw(844, 484, 'Turntable', state.spin?'On':'Off', state.spin);
+  btnDraw(180, 576, 'Spoiler', state.spoiler?'On':'Off', state.spoiler);
+  btnDraw(512, 576, '253 decal', state.d253?'On':'Off', state.d253);
+  btnDraw(844, 576, 'Quarter decal', state.quarter?'On':'Off', state.quarter);
+  panelTex.needsUpdate = true;
+}
+drawPanel();
+renderer.xr.addEventListener('sessionstart', drawPanel);
+const panelRay = new THREE.Raycaster();
+const tmpMatrix = new THREE.Matrix4();
+function onPanelSelect(event){
+  const c = event.target;
+  tmpMatrix.identity().extractRotation(c.matrixWorld);
+  panelRay.ray.origin.setFromMatrixPosition(c.matrixWorld);
+  panelRay.ray.direction.set(0,0,-1).applyMatrix4(tmpMatrix);
+  const hits = panelRay.intersectObjects(panelButtons, false);
+  if (hits.length){ hits[0].object.userData.action(); refresh(); drawPanel(); }
+}
+for (let i=0;i<2;i++){
+  const c = renderer.xr.getController(i);
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-3)]),
+    new THREE.LineBasicMaterial({ color:0xc9a7ff, transparent:true, opacity:0.7 }));
+  c.add(line);
+  c.addEventListener('selectstart', onPanelSelect);
+  rig.add(c);
+}
+
+// ---------- shot presets ----------
+function applyShot(){
+  if (!SHOT) { refresh(); return; }
+  state.spin = false; turntable.rotation.y = 0;
+  const set = (patch, view)=>{ Object.assign(state, patch); refresh();
+    const p = VIEWS[view]; camera.position.set(...p); controls.target.set(0,0.55,0); };
+  if (SHOT==='hero') set({}, 'Front 3/4');
+  else if (SHOT==='side') set({}, 'Side');
+  else if (SHOT==='rear') set({}, 'Rear 3/4');
+  else if (SHOT==='matte') set({ finish:'Matte' }, 'Front 3/4');
+  else if (SHOT==='pink') set({ color:'Hot pink', stripes:'White', wheels:'Black + silver lip' }, 'Front 3/4');
+  else if (SHOT==='shift') set({ color:'Color-shift', finish:'Gloss', stripes:'Black', d253:true, quarter:true }, 'Front 3/4');
+  // Fix round 3: portrait framing centred on the car (round 2's lower
+  // frame was mostly floor) — closer, higher target, wider fov.
+  else if (SHOT==='phone') { set({}, 'Front 3/4'); camera.position.set(5.1,0.85,6.1); controls.target.set(0,0.6,0); camera.fov = 52; camera.updateProjectionMatrix(); }
+  document.getElementById('ui').style.display = 'none';
+  document.getElementById('note').style.display = 'none';
+}
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(()=>{
+  const dt = clock.getDelta();
+  if (state.spin) turntable.rotation.y += dt * 0.25;
+  panelGroup.visible = renderer.xr.isPresenting;
+  controls.update();
+  renderer.render(scene, camera);
+});
+addEventListener('resize', ()=>{
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+refresh();
+</script>
+</body>
+</html>
